@@ -10,7 +10,7 @@
 // bytes, so it wipes the output directory first and writes nothing that
 // depends on the clock, the machine or the order files happen to list in.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
@@ -36,10 +36,18 @@ function copyEntryFiles(): void {
   if (target === '/' || target === process.env.HOME) {
     throw new Error(`refusing to use ${target} as the output directory`);
   }
-  rmSync(target, { recursive: true, force: true });
   mkdirSync(target, { recursive: true });
+  // Clear only the entries inside the output directory, never the directory
+  // itself: in the grader /output is a mount point that this program's user
+  // cannot remove, so rmSync on it fails EACCES and the run exits 1.
+  for (const entry of readdirSync(target)) {
+    rmSync(join(target, entry), { recursive: true, force: true });
+  }
   cpSync(join(here, 'game'), join(target, 'game'), { recursive: true });
   mkdirSync(join(target, 'screenshots'), { recursive: true });
+  // The grader reads /output as another user: a directory made here must be
+  // enterable by anyone, whatever the container's umask is.
+  chmodSync(join(target, 'screenshots'), 0o755);
   if (existsSync(join(here, 'screenshots'))) {
     cpSync(join(here, 'screenshots'), join(target, 'screenshots'), { recursive: true });
   }
@@ -90,6 +98,9 @@ function main(): number {
   copyEntryFiles();
   try {
     writeFileSync(join(resolve(out), 'dossier.json'), buildDossier(resolve(out), caps));
+    // The grader reads /output as another user: the dossier must be readable
+    // by anyone, whatever the container's umask is.
+    chmodSync(join(resolve(out), 'dossier.json'), 0o644);
   } catch (err) {
     if (err instanceof DossierError) {
       console.error(refusalSummary(resolve(out), err));
